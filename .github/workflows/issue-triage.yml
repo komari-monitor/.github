@@ -2,8 +2,8 @@ name: Centralized Issue Triage
 
 on:
   schedule:
-    # Run every 30 minutes to naturally debounce fresh edits and bound token usage.
-    - cron: "*/30 * * * *"
+    # Run at off-peak odd minutes to reduce GitHub Actions schedule drops and debounce fresh edits.
+    - cron: "13,43 * * * *"
   workflow_dispatch:
     inputs:
       repo:
