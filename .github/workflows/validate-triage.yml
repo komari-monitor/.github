@@ -27,6 +27,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install PyYAML
+        run: python -m pip install --quiet PyYAML
+
       - name: Validate JSON, YAML, and Issue Forms
         run: |
           python - <<'PY'
@@ -40,9 +43,14 @@ jobs:
 
           json.loads(Path(".github/schemas/issue-triage.schema.json").read_text(encoding="utf-8"))
 
-          for p in Path(".github").rglob("*.yml"):
+          for p in sorted(Path(".github").rglob("*.yml")):
               data = yaml.safe_load(p.read_text(encoding="utf-8"))
               assert isinstance(data, dict), f"Invalid YAML mapping: {p}"
+              if "ISSUE_TEMPLATE" in p.parts and p.name != "config.yml":
+                  for req in ("name", "description", "body"):
+                      assert req in data, f"{p} missing {req}"
+                  ids = [b["id"] for b in data["body"] if isinstance(b, dict) and "id" in b]
+                  assert len(ids) == len(set(ids)), f"{p} duplicate field id"
               print("YAML OK:", p)
           PY
 
