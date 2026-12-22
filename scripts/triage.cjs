@@ -138,10 +138,15 @@ function safePublicText(text, maxLen = 3000) {
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/</g, "&lt;")
     .replace(/@/g, "＠")
-    .replace(/!/g, "！")
-    .replace(/\[/g, "［")
-    .replace(/\]/g, "］")
-    .replace(/#(?=\d)/g, "＃")
+    // Block external Markdown image embeds while preserving normal punctuation.
+    .replace(/!\[/g, "！[")
+    // Allow only links to komari-monitor on GitHub; unwrap other links to plain label text.
+    .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g, (full, label, url) => {
+      if (/^https:\/\/github\.com\/komari-monitor(?:\/|$)/i.test(url)) {
+        return `[${label}](${url})`;
+      }
+      return label;
+    })
     .slice(0, maxLen)
     .trim();
 }
@@ -264,7 +269,7 @@ function validateReport(rawText, target, contextPayload, repoCfg) {
 function renderPublicComment(target, report) {
   return [
     markerFor(target.repo, target.number, target.fingerprint),
-    "> 以下为自动化初诊回复（基于只读代码检查），仅供参考，最终结论以维护者回复为准。",
+    "> 以下为自动回复",
     "",
     report.public_reply,
   ].join("\n");
@@ -332,13 +337,32 @@ function renderSummary(owner, entries, runUrl) {
   return lines.join("\n");
 }
 
+function shouldNotifyMaintainer(item) {
+  if (!item?.report) return true;
+  const r = item.report;
+  if (Array.isArray(r.warnings) && r.warnings.length > 0) return true;
+  if (r.category === "bug" || r.category === "feature") return true;
+  if (r.worth_doing === "yes" || r.worth_doing === "maybe") return true;
+  // If bot did not post a public reply (e.g. theme-market or suppressed), notify maintainer so it isn't missed.
+  if (!item.commented) return true;
+  return false;
+}
+
 function renderTelegramDigest(owner, entries, runUrl) {
-  const valid = entries.filter((e) => e.report);
-  if (!valid.length) return "";
-  const lines = [`<b>Komari Issue 分诊（${valid.length} 条）</b>`];
-  for (const item of valid) {
-    const r = item.report;
+  const notable = entries.filter(shouldNotifyMaintainer);
+  if (!notable.length) return "";
+  const lines = [`<b>Komari Issue 分诊（${notable.length} 条需关注）</b>`];
+  for (const item of notable) {
     const url = `https://github.com/${owner}/${item.target.repo}/issues/${item.target.number}`;
+    if (!item.report) {
+      lines.push(
+        "",
+        `• <a href="${escapeHtml(url)}">${escapeHtml(`${item.target.repo}#${item.target.number}`)}</a> [分诊失败]`,
+        escapeHtml(item.error || "请检查上游任务日志")
+      );
+      continue;
+    }
+    const r = item.report;
     const notePreview = r.maintainer_note.split("\n")[0].slice(0, 180);
     lines.push(
       "",
@@ -592,6 +616,7 @@ module.exports = {
   renderTelegramDigest,
   safePublicText,
   saveState,
+  shouldNotifyMaintainer,
   upsertBotComment,
   validateReport,
 };

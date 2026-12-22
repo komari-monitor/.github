@@ -19,6 +19,7 @@ const {
   renderSummary,
   renderTelegramDigest,
   safePublicText,
+  shouldNotifyMaintainer,
   validateReport,
 } = require("../scripts/triage.cjs");
 
@@ -167,14 +168,78 @@ test("validateReport enforces repo comment_categories and allows safe feature re
   assert.ok(refusedFeature.warnings.some((w) => w.includes("拦截")));
 });
 
-test("safePublicText strips comments, HTML, mentions, images, and issue refs", () => {
-  const cleaned = safePublicText("<!-- fake -->hi @user <img src=x> ![a](b) [link](url) #123");
+test("safePublicText keeps Markdown formatting while neutralizing HTML, mentions, images, and external links", () => {
+  const cleaned = safePublicText(
+    "<!-- fake -->\n请排查：\n1. **检查** `Basic info uploaded successfully`\n2. hi @user <img src=x> ![a](https://evil.example/a.png)\n3. [外部](https://evil.example) / [内部](https://github.com/komari-monitor/komari/issues/498)"
+  );
   assert.ok(!cleaned.includes("<!--"));
   assert.ok(!cleaned.includes("<img"));
   assert.ok(!cleaned.includes("@user"));
-  assert.ok(!cleaned.includes("!["));
-  assert.ok(!cleaned.includes("[link]"));
-  assert.ok(!cleaned.includes("#123"));
+  assert.ok(!cleaned.includes("![a]"));
+  assert.ok(!cleaned.includes("https://evil.example"));
+  assert.ok(cleaned.includes("**检查**"));
+  assert.ok(cleaned.includes("`Basic info uploaded successfully`"));
+  assert.ok(cleaned.includes("1. "));
+  assert.ok(cleaned.includes("外部"));
+  assert.ok(cleaned.includes("[内部](https://github.com/komari-monitor/komari/issues/498)"));
+});
+
+test("shouldNotifyMaintainer filters out routine auto-replied items", () => {
+  assert.equal(
+    shouldNotifyMaintainer({
+      target: { repo: "komari", number: 735 },
+      commented: true,
+      report: { category: "other", worth_doing: "needs_more_info", effort: "unknown", warnings: [], maintainer_note: "x" },
+    }),
+    false
+  );
+  assert.equal(
+    shouldNotifyMaintainer({
+      target: { repo: "komari", number: 735 },
+      commented: false,
+      report: { category: "other", worth_doing: "needs_more_info", effort: "unknown", warnings: [], maintainer_note: "x" },
+    }),
+    true
+  );
+  assert.equal(
+    shouldNotifyMaintainer({
+      target: { repo: "komari", number: 736 },
+      commented: true,
+      report: { category: "feature", worth_doing: "no", effort: "large", warnings: [], maintainer_note: "x" },
+    }),
+    true
+  );
+  assert.equal(
+    shouldNotifyMaintainer({
+      target: { repo: "komari", number: 737 },
+      commented: true,
+      report: { category: "bug", worth_doing: "yes", effort: "small", warnings: [], maintainer_note: "x" },
+    }),
+    true
+  );
+  assert.equal(
+    shouldNotifyMaintainer({
+      target: { repo: "komari", number: 738 },
+      commented: true,
+      report: { category: "question", worth_doing: "needs_more_info", effort: "unknown", warnings: ["拦截"], maintainer_note: "x" },
+    }),
+    true
+  );
+  assert.equal(shouldNotifyMaintainer({ target: { repo: "komari", number: 739 }, report: null, error: "boom" }), true);
+  assert.equal(
+    renderTelegramDigest(
+      "komari-monitor",
+      [
+        {
+          target: { repo: "komari", number: 735 },
+          commented: true,
+          report: { category: "other", worth_doing: "needs_more_info", effort: "unknown", warnings: [], maintainer_note: "done" },
+        },
+      ],
+      "https://example.com"
+    ),
+    ""
+  );
 });
 
 test("hasRefusalLanguage catches common refusal phrases", () => {
@@ -338,7 +403,7 @@ test("publish applies only existing allowlisted labels and upserts bot comment s
   assert.ok(summary.includes("komari#735"));
   const tg = renderTelegramDigest("komari-monitor", entries, "https://github.com/run/1");
   assert.ok(tg.includes("komari#735"));
-  assert.ok(renderPublicComment(target, entries[0].report).includes("自动化初诊回复"));
+  assert.ok(renderPublicComment(target, entries[0].report).includes("> 以下为自动回复"));
 
   fs.rmSync(dir, { recursive: true, force: true });
 });
