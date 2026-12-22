@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 主控与综合问题 / komari Issues
+    url: https://github.com/komari-monitor/komari/issues
+    about: 若不确定属于哪个仓库，请提交至主仓 komari / Submit here if unsure which repo applies.
+  - name: 官方文档 / Documentation
+    url: https://github.com/komari-monitor/komari-document
+    about: 提问前请先查阅官方文档 / Please check the docs first.

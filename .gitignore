@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.triage-context/
+.triage-state/
+reports/

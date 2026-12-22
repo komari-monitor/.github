@@ -1,0 +1,53 @@
+name: Validate Triage Config & Scripts
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Validate JSON, YAML, and Issue Forms
+        run: |
+          python - <<'PY'
+          import json, yaml
+          from pathlib import Path
+
+          cfg = json.loads(Path("config/triage-repos.json").read_text(encoding="utf-8"))
+          assert isinstance(cfg.get("repos"), list) and len(cfg["repos"]) > 0
+          for r in cfg["repos"]:
+              assert r["name"] and isinstance(r["allowed_labels"], list)
+
+          json.loads(Path(".github/schemas/issue-triage.schema.json").read_text(encoding="utf-8"))
+
+          for p in Path(".github").rglob("*.yml"):
+              data = yaml.safe_load(p.read_text(encoding="utf-8"))
+              assert isinstance(data, dict), f"Invalid YAML mapping: {p}"
+              print("YAML OK:", p)
+          PY
+
+      - name: Run Python unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Run Node unit tests
+        run: node --test tests/*.test.cjs

@@ -1,0 +1,46 @@
+name: Bug Report / 问题反馈
+description: 反馈问题或异常行为 / Report a bug
+title: "[BUG] "
+labels:
+  - bug
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 版本信息 / Version
+      placeholder: "e.g. 1.7.0 / commit sha"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 / Describe the Bug
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤 / To Reproduce
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或报错 / Logs
+      description: 粘贴前请移除 Token、密码、私有 IP 等敏感信息
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认 / Checklist
+      options:
+        - label: 我已搜索现有 Issue，确认没有重复反馈 / I searched existing issues
+          required: true
+        - label: 我已脱敏日志与截图中的敏感信息 / I redacted sensitive information
+          required: true

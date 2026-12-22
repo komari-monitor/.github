@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "category",
+    "confidence",
+    "suggested_labels",
+    "worth_doing",
+    "effort",
+    "affected_repos",
+    "related_files",
+    "duplicate_of",
+    "should_comment_publicly",
+    "public_reply",
+    "maintainer_note"
+  ],
+  "properties": {
+    "category": {
+      "type": "string",
+      "enum": ["bug", "feature", "question", "duplicate", "needs_info", "other"]
+    },
+    "confidence": {
+      "type": "string",
+      "enum": ["high", "medium", "low"]
+    },
+    "suggested_labels": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "bug",
+          "enhancement",
+          "question",
+          "needs_info",
+          "duplicate",
+          "documentation",
+          "agent",
+          "web"
+        ]
+      }
+    },
+    "worth_doing": {
+      "type": "string",
+      "enum": ["yes", "maybe", "no", "needs_more_info"]
+    },
+    "effort": {
+      "type": "string",
+      "enum": ["trivial", "small", "medium", "large", "unknown"]
+    },
+    "affected_repos": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "related_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "duplicate_of": {
+      "type": ["integer", "null"]
+    },
+    "should_comment_publicly": {
+      "type": "boolean"
+    },
+    "public_reply": {
+      "type": "string"
+    },
+    "maintainer_note": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

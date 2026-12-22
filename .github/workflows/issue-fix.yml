@@ -1,0 +1,267 @@
+name: Maintainer Issue Draft PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Target repo short name (e.g. komari, komari-web, komari-agent)
+        required: true
+        type: string
+      issue_number:
+        description: Issue number to attempt fixing on a Draft PR branch
+        required: true
+        type: string
+      guidance:
+        description: Optional maintainer guidance / scope constraints
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-fix-${{ inputs.repo }}-${{ inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  authorize-and-fix:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: control
+          persist-credentials: false
+
+      - id: auth
+        uses: ./control/.github/actions/resolve-gh-token
+        with:
+          app-id: ${{ secrets.TRIAGE_APP_ID }}
+          app-private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+          pat: ${{ secrets.TRIAGE_GH_TOKEN }}
+          owner: ${{ github.repository_owner }}
+          permission-issues: read
+          permission-contents: write
+          permission-pull-requests: write
+          permission-metadata: read
+
+      - id: verify-actor
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          TARGET_REPO: ${{ inputs.repo }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          ACTOR: ${{ github.actor }}
+        with:
+          github-token: ${{ steps.auth.outputs.token }}
+          script: |
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("control/config/triage-repos.json", "utf8"));
+            const repoCfg = (cfg.repos || []).find((r) => r.name === process.env.TARGET_REPO);
+            if (!repoCfg) throw new Error(`Repo not allowed: ${process.env.TARGET_REPO}`);
+            if (!/^[1-9][0-9]*$/.test(process.env.ISSUE_NUMBER)) throw new Error("Invalid issue number");
+
+            const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({
+              owner: context.repo.owner,
+              repo: repoCfg.name,
+              username: process.env.ACTOR,
+            });
+            if (!["admin", "write"].includes(perm.permission)) {
+              throw new Error(`Actor ${process.env.ACTOR} lacks write/admin permission (got: ${perm.permission})`);
+            }
+
+            const { data: issue } = await github.rest.issues.get({
+              owner: context.repo.owner,
+              repo: repoCfg.name,
+              issue_number: Number(process.env.ISSUE_NUMBER),
+            });
+            if (issue.pull_request || issue.state !== "open") {
+              throw new Error("Target must be an open issue");
+            }
+            core.setOutput("default_branch", repoCfg.default_branch || "main");
+            core.setOutput("verify_command", repoCfg.fix_verify || "");
+            core.setOutput("related_repos", JSON.stringify(repoCfg.related_repos || []));
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ github.repository_owner }}/${{ inputs.repo }}
+          ref: ${{ steps.verify-actor.outputs.default_branch }}
+          token: ${{ steps.auth.outputs.token }}
+          path: work
+          persist-credentials: false
+
+      - name: Prepare fix task context
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ inputs.repo }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          GUIDANCE: ${{ inputs.guidance }}
+          DEFAULT_BRANCH: ${{ steps.verify-actor.outputs.default_branch }}
+          VERIFY_COMMAND: ${{ steps.verify-actor.outputs.verify_command }}
+          RELATED: ${{ steps.verify-actor.outputs.related_repos }}
+          GH_READ_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          git -C work checkout -b "ai/issue-${ISSUE_NUMBER}"
+          python - <<'PY'
+          import json, os, subprocess, urllib.request
+          from pathlib import Path
+
+          owner = os.environ["OWNER"]
+          repo = os.environ["REPO"]
+          num = int(os.environ["ISSUE_NUMBER"])
+          token = os.environ["GH_READ_TOKEN"]
+          ctx = Path("work/.fix-context")
+          rel_dir = ctx / "related"
+          rel_dir.mkdir(parents=True, exist_ok=True)
+
+          for name in json.loads(os.environ["RELATED"]):
+              subprocess.run(
+                  ["git", "clone", "--depth", "1", f"https://github.com/{owner}/{name}.git", str(rel_dir / name)],
+                  check=True,
+              )
+
+          def gh_get(url):
+              req = urllib.request.Request(
+                  url,
+                  headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}"},
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          issue = gh_get(f"https://api.github.com/repos/{owner}/{repo}/issues/{num}")
+          comments = gh_get(f"https://api.github.com/repos/{owner}/{repo}/issues/{num}/comments?per_page=30")
+          payload = {
+              "repo": repo,
+              "number": num,
+              "default_branch": os.environ["DEFAULT_BRANCH"],
+              "verify_command": os.environ["VERIFY_COMMAND"],
+              "guidance": os.environ.get("GUIDANCE", ""),
+              "title": issue.get("title", ""),
+              "body": (issue.get("body") or "")[:16000],
+              "comments": [
+                  {
+                      "author": (c.get("user") or {}).get("login", ""),
+                      "body": (c.get("body") or "")[:3000],
+                  }
+                  for c in comments
+              ],
+          }
+          (ctx / "task.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Resolve Responses API endpoint
+        id: endpoint
+        env:
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          from urllib.parse import urlparse
+          base = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
+          if not os.environ["OPENAI_API_KEY"] or urlparse(base).scheme != "https" or "\n" in base or "\r" in base:
+              raise SystemExit("Missing OpenAI configuration or invalid HTTPS endpoint")
+          if not base.endswith("/responses"):
+              base += "/responses" if base.endswith("/v1") else "/v1/responses"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("endpoint=" + base, file=output)
+          PY
+
+      - name: Run Codex to prepare Draft PR changes
+        uses: openai/codex-action@72a8252ca7bc8723ad872daa57b92783c378dc11 # v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          responses-api-endpoint: ${{ steps.endpoint.outputs.endpoint }}
+          working-directory: work
+          permission-profile: ":workspace"
+          prompt-file: control/.github/prompts/issue-fix.md
+          output-file: ${{ runner.temp }}/pr-body.md
+          codex-args: '["--config", "web_search=disabled"]'
+          model: ${{ vars.OPENAI_MODEL }}
+          allow-bots: true
+
+      - name: Commit, push branch, and open Draft PR
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          TARGET_REPO: ${{ inputs.repo }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          DEFAULT_BRANCH: ${{ steps.verify-actor.outputs.default_branch }}
+          PUSH_TOKEN: ${{ steps.auth.outputs.token }}
+        with:
+          github-token: ${{ steps.auth.outputs.token }}
+          script: |
+            const { execFileSync } = require("child_process");
+            const fs = require("fs");
+            const repo = process.env.TARGET_REPO;
+            const num = process.env.ISSUE_NUMBER;
+            const branch = `ai/issue-${num}`;
+            const base = process.env.DEFAULT_BRANCH;
+
+            if (branch === base) throw new Error("Refusing to push default branch");
+            fs.rmSync("work/.fix-context", { recursive: true, force: true });
+
+            const git = (...args) => execFileSync("git", ["-C", "work", ...args], { encoding: "utf8" }).trim();
+            const status = git("status", "--porcelain");
+            if (!status) {
+              core.notice("Codex produced no repository changes; skipping PR creation.");
+              return;
+            }
+
+            git("config", "user.name", "komari-ai-bot");
+            git("config", "user.email", "komari-ai-bot@users.noreply.github.com");
+            git("add", "-A");
+            git("commit", "-m", `fix: draft solution for #${num}`);
+
+            const authHeader = Buffer.from(`x-access-token:${process.env.PUSH_TOKEN}`).toString("base64");
+            execFileSync(
+              "git",
+              ["-C", "work", "push", "-f", "origin", `HEAD:refs/heads/${branch}`],
+              {
+                stdio: "inherit",
+                env: {
+                  ...process.env,
+                  GIT_CONFIG_COUNT: "1",
+                  GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+                  GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${authHeader}`,
+                },
+              }
+            );
+
+            const bodyText = fs.existsSync(`${process.env.RUNNER_TEMP}/pr-body.md`)
+              ? fs.readFileSync(`${process.env.RUNNER_TEMP}/pr-body.md`, "utf8").trim()
+              : "";
+            const prBody = [
+              `Refs #${num}`,
+              "",
+              "> 本 PR 由维护者手动触发 AI 生成（Draft），请务必审阅差异与测试结果后再合并。",
+              "",
+              bodyText,
+            ].join("\n");
+
+            const existing = await github.rest.pulls.list({
+              owner: context.repo.owner,
+              repo,
+              head: `${context.repo.owner}:${branch}`,
+              state: "open",
+            });
+            if (existing.data.length > 0) {
+              await github.rest.pulls.update({
+                owner: context.repo.owner,
+                repo,
+                pull_number: existing.data[0].number,
+                body: prBody,
+              });
+              core.notice(`Updated existing Draft PR #${existing.data[0].number}`);
+              return;
+            }
+            const { data: pr } = await github.rest.pulls.create({
+              owner: context.repo.owner,
+              repo,
+              title: `draft: address #${num}`,
+              head: branch,
+              base,
+              body: prBody,
+              draft: true,
+            });
+            core.notice(`Created Draft PR: ${pr.html_url}`);

@@ -1,0 +1,156 @@
+{
+  "max_issues_per_run": 5,
+  "lookback_hours": 72,
+  "max_images_per_issue": 4,
+  "max_image_bytes": 5242880,
+  "comment_categories": ["needs_info", "question", "duplicate"],
+  "label_definitions": {
+    "bug": { "color": "d73a4a", "description": "Something isn't working" },
+    "enhancement": { "color": "a2eeef", "description": "New feature or request" },
+    "question": { "color": "d876e3", "description": "Further information or usage help" },
+    "need more information": { "color": "fbca04", "description": "More information is needed from reporter" },
+    "duplicate": { "color": "cfd3d7", "description": "This issue or pull request already exists" },
+    "documentation": { "color": "0075ca", "description": "Improvements or additions to documentation" },
+    "agent": { "color": "1d76db", "description": "Related to komari-agent" },
+    "web": { "color": "5319e7", "description": "Related to komari-web" }
+  },
+  "repos": [
+    {
+      "name": "komari",
+      "default_branch": "main",
+      "related_repos": ["komari-web", "komari-agent"],
+      "skip_labels": ["wontfix", "invalid"],
+      "auto_label": true,
+      "auto_comment": false,
+      "comment_categories": ["needs_info", "question", "duplicate"],
+      "label_map": {
+        "bug": "bug",
+        "enhancement": "enhancement",
+        "question": null,
+        "needs_info": "need more information",
+        "duplicate": "duplicate",
+        "documentation": "documentation",
+        "agent": "agent",
+        "web": "web"
+      },
+      "allowed_labels": [
+        "bug",
+        "enhancement",
+        "need more information",
+        "duplicate",
+        "documentation",
+        "agent",
+        "web"
+      ],
+      "fix_verify": "CGO_ENABLED=1 go vet ./database/... ./internal/... ./web/... && CGO_ENABLED=1 go test ./internal/trafficledger/... ./web/rpc/jsonrpc/..."
+    },
+    {
+      "name": "komari-agent",
+      "default_branch": "main",
+      "related_repos": ["komari"],
+      "skip_labels": ["wontfix", "invalid"],
+      "auto_label": true,
+      "auto_comment": false,
+      "comment_categories": ["needs_info", "question", "duplicate"],
+      "label_map": {
+        "bug": "bug",
+        "enhancement": "enhancement",
+        "question": "question",
+        "needs_info": "question",
+        "duplicate": "duplicate",
+        "documentation": "documentation",
+        "agent": null,
+        "web": null
+      },
+      "allowed_labels": [
+        "bug",
+        "enhancement",
+        "question",
+        "duplicate",
+        "documentation"
+      ],
+      "fix_verify": "go vet ./... && go test ./..."
+    },
+    {
+      "name": "komari-web",
+      "default_branch": "radix",
+      "related_repos": ["komari"],
+      "skip_labels": ["wontfix", "invalid"],
+      "auto_label": true,
+      "auto_comment": false,
+      "comment_categories": ["needs_info", "question", "duplicate"],
+      "label_map": {
+        "bug": "bug",
+        "enhancement": "enhancement",
+        "question": "question",
+        "needs_info": "question",
+        "duplicate": "duplicate",
+        "documentation": "documentation",
+        "agent": null,
+        "web": null
+      },
+      "allowed_labels": [
+        "bug",
+        "enhancement",
+        "question",
+        "duplicate",
+        "documentation"
+      ],
+      "fix_verify": "npx tsc -b && npx vite build"
+    },
+    {
+      "name": "komari-document",
+      "default_branch": "main",
+      "related_repos": ["komari"],
+      "skip_labels": ["wontfix", "invalid"],
+      "auto_label": true,
+      "auto_comment": false,
+      "comment_categories": ["needs_info", "question", "duplicate"],
+      "label_map": {
+        "bug": "bug",
+        "enhancement": "enhancement",
+        "question": "question",
+        "needs_info": "question",
+        "duplicate": "duplicate",
+        "documentation": "documentation",
+        "agent": null,
+        "web": null
+      },
+      "allowed_labels": [
+        "bug",
+        "enhancement",
+        "question",
+        "duplicate",
+        "documentation"
+      ],
+      "fix_verify": "npm run build"
+    },
+    {
+      "name": "theme-market",
+      "default_branch": "main",
+      "related_repos": [],
+      "skip_labels": ["theme-submission", "wontfix", "invalid"],
+      "auto_label": false,
+      "auto_comment": false,
+      "comment_categories": ["needs_info", "question", "duplicate"],
+      "label_map": {
+        "bug": "bug",
+        "enhancement": "enhancement",
+        "question": "question",
+        "needs_info": "question",
+        "duplicate": "duplicate",
+        "documentation": "documentation",
+        "agent": null,
+        "web": null
+      },
+      "allowed_labels": [
+        "bug",
+        "enhancement",
+        "question",
+        "duplicate",
+        "documentation"
+      ],
+      "fix_verify": "node scripts/check-catalog-order.mjs && python3 -m unittest discover -s tests && node --test tests/*.test.cjs"
+    }
+  ]
+}
