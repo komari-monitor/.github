@@ -22,7 +22,7 @@
       "related_repos": ["komari-web", "komari-agent"],
       "skip_labels": ["wontfix", "invalid"],
       "auto_label": true,
-      "auto_comment": false,
+      "auto_comment": true,
       "comment_categories": ["needs_info", "question", "duplicate"],
       "label_map": {
         "bug": "bug",
@@ -51,7 +51,7 @@
       "related_repos": ["komari"],
       "skip_labels": ["wontfix", "invalid"],
       "auto_label": true,
-      "auto_comment": false,
+      "auto_comment": true,
       "comment_categories": ["needs_info", "question", "duplicate"],
       "label_map": {
         "bug": "bug",
@@ -78,7 +78,7 @@
       "related_repos": ["komari"],
       "skip_labels": ["wontfix", "invalid"],
       "auto_label": true,
-      "auto_comment": false,
+      "auto_comment": true,
       "comment_categories": ["needs_info", "question", "duplicate"],
       "label_map": {
         "bug": "bug",
@@ -105,7 +105,7 @@
       "related_repos": ["komari"],
       "skip_labels": ["wontfix", "invalid"],
       "auto_label": true,
-      "auto_comment": false,
+      "auto_comment": true,
       "comment_categories": ["needs_info", "question", "duplicate"],
       "label_map": {
         "bug": "bug",

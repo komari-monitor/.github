@@ -17,4 +17,4 @@
 
 详细配置步骤见 [docs/github-app-setup.md](docs/github-app-setup.md)（同时支持 **Fine-grained PAT** 和 **GitHub App** 两种方式）。
 
-默认所有仓库均设为 **`auto_comment: false`**（仅输出 Actions Summary + 可选打标），建议试跑观察几天质量后再按仓库逐个开启 `auto_comment: true`。
+默认 `komari`、`komari-agent`、`komari-web`、`komari-document` 已启用 `auto_label: true` 与 `auto_comment: true`（仅对 `needs_info` / `question` / `duplicate` 发公开回复，且内置拒单/关单表述硬拦截）；`theme-market` 保持两者均为 `false`。
