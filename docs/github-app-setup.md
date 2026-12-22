@@ -59,7 +59,7 @@
 | 类型 | 名称 | 说明 |
 | --- | --- | --- |
 | Secret | `TELEGRAM_BOT_TOKEN` | 不配置会自动跳过 |
-| Variable | `TELEGRAM_CHAT_ID` | 接收分诊摘要的 Chat ID |
+| Secret 或 Variable | `TELEGRAM_CHAT_ID` | 接收分诊摘要的 Chat ID（兼容 Secrets 与 Variables） |
 
 ---
 
