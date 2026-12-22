@@ -1,0 +1,202 @@
+name: Autonomous Low-Risk Issue Draft PR
+
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: Optional target repository short name
+        required: false
+        type: string
+      issue_number:
+        description: Optional issue number, requires repo
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autonomous-issue-fix
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - id: auth
+        uses: ./.github/actions/resolve-gh-token
+        with:
+          app-id: ${{ secrets.TRIAGE_APP_ID }}
+          app-private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+          pat: ${{ secrets.TRIAGE_GH_TOKEN }}
+          owner: ${{ github.repository_owner }}
+          permission-issues: read
+          permission-pull-requests: read
+          permission-metadata: read
+
+      - id: plan
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          INPUT_REPO: ${{ inputs.repo }}
+          INPUT_ISSUE: ${{ inputs.issue_number }}
+        with:
+          github-token: ${{ steps.auth.outputs.token }}
+          script: |
+            const fs = require("fs");
+            const { planAutoFix } = require("./scripts/triage.cjs");
+            const cfg = JSON.parse(fs.readFileSync("config/triage-repos.json", "utf8"));
+            const targets = await planAutoFix(github, context.repo.owner, cfg, {
+              repo: process.env.INPUT_REPO,
+              issueNumber: process.env.INPUT_ISSUE,
+            });
+
+            core.info(`Planned ${targets.length} autonomous low-risk issue fix(es)`);
+            core.setOutput("targets", JSON.stringify(targets));
+
+  fix:
+    needs: plan
+    if: needs.plan.outputs.targets != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    uses: ./.github/workflows/issue-fix.yml
+    with:
+      repo: ${{ matrix.target.repo }}
+      issue_number: ${{ matrix.target.number }}
+      guidance: >-
+        Autonomous low-risk run. Keep the change minimal, follow the repository guide,
+        and create a Draft PR only when the configured safety checks pass. The final
+        merge must be performed by a maintainer.
+      automation: true
+    secrets: inherit
+
+  notify-failures:
+    needs: [plan, fix]
+    if: ${{ always() && needs.plan.result == 'success' && needs.fix.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - id: auth
+        uses: ./.github/actions/resolve-gh-token
+        with:
+          app-id: ${{ secrets.TRIAGE_APP_ID }}
+          app-private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+          pat: ${{ secrets.TRIAGE_GH_TOKEN }}
+          owner: ${{ github.repository_owner }}
+          permission-issues: write
+          permission-metadata: read
+
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          TARGETS: ${{ needs.plan.outputs.targets }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          github-token: ${{ steps.auth.outputs.token }}
+          script: |
+            const targets = JSON.parse(process.env.TARGETS || "[]");
+            const marker = (repo, number) => `<!-- komari-ai-fix:v1:repo=${repo}:issue=${number} -->`;
+            for (const target of targets) {
+              const { data: issue } = await github.rest.issues.get({
+                owner: context.repo.owner,
+                repo: target.repo,
+                issue_number: Number(target.number),
+              });
+              if (issue.state !== "open" || issue.pull_request) continue;
+              const labels = new Set((issue.labels || []).map((label) => label.name || label));
+              if (!labels.has("ai:ready")) continue;
+              const branch = `ai/issue-${target.number}`;
+              const prs = await github.paginate(github.rest.pulls.list, {
+                owner: context.repo.owner,
+                repo: target.repo,
+                state: "open",
+                head: `${context.repo.owner}:${branch}`,
+                per_page: 20,
+              });
+              if (prs.length > 0) continue;
+
+              const existingLabels = await github.paginate(github.rest.issues.listLabelsForRepo, {
+                owner: context.repo.owner,
+                repo: target.repo,
+                per_page: 100,
+              });
+              if (!existingLabels.some((label) => label.name === "ai:needs-human")) {
+                try {
+                  await github.rest.issues.createLabel({
+                    owner: context.repo.owner,
+                    repo: target.repo,
+                    name: "ai:needs-human",
+                    color: "b60205",
+                    description: "Automation stopped and needs maintainer attention",
+                  });
+                } catch (error) {
+                  core.warning(`Unable to create ai:needs-human in ${target.repo}: ${error.message}`);
+                }
+              }
+              try {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: target.repo,
+                  issue_number: Number(target.number),
+                  labels: ["ai:needs-human"],
+                });
+              } catch (error) {
+                core.warning(`Unable to apply ai:needs-human to ${target.repo}#${target.number}: ${error.message}`);
+              }
+              try {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: target.repo,
+                  issue_number: Number(target.number),
+                  name: "ai:ready",
+                });
+              } catch (error) {
+                core.warning(`Unable to remove ai:ready from ${target.repo}#${target.number}: ${error.message}`);
+              }
+
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: target.repo,
+                issue_number: Number(target.number),
+                per_page: 100,
+              });
+              const body = [
+                marker(target.repo, target.number),
+                "> AI 自动修复没有完成，已暂停自动重试。",
+                "",
+                `请检查 [本次工作流运行](${process.env.RUN_URL}) 中的安全检查和验证日志，再决定是否手动重新触发 Draft PR。`,
+              ].join("\n");
+              const existing = [...comments].reverse().find((comment) => comment.body?.includes(marker(target.repo, target.number)));
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: target.repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: target.repo,
+                  issue_number: Number(target.number),
+                  body,
+                });
+              }
+            }

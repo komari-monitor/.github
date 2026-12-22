@@ -13,12 +13,14 @@ const {
   isSafeRelativePath,
   markerFor,
   plan,
+  planAutoFix,
   pruneState,
   publish,
   renderPublicComment,
   renderSummary,
   renderTelegramDigest,
   safePublicText,
+  assessAutoFix,
   shouldNotifyMaintainer,
   validateReport,
 } = require("../scripts/triage.cjs");
@@ -49,6 +51,13 @@ const komariCfg = {
     "agent",
     "web",
   ],
+  auto_fix: {
+    enabled: true,
+    label: "ai:ready",
+    min_confidence: "high",
+    efforts: ["trivial", "small"],
+    categories: ["bug"],
+  },
 };
 
 test("fingerprint ignores labels, updated_at, and bot/triage comments (including PAT)", () => {
@@ -168,6 +177,54 @@ test("validateReport enforces repo comment_categories and allows safe feature re
   assert.ok(refusedFeature.warnings.some((w) => w.includes("拦截")));
 });
 
+test("assessAutoFix only admits high-confidence low-risk reports", () => {
+  const eligible = assessAutoFix(
+    {
+      category: "bug",
+      confidence: "high",
+      suggested_labels: ["bug"],
+      worth_doing: "yes",
+      effort: "small",
+      affected_repos: ["komari"],
+      duplicate_of: null,
+    },
+    [],
+    komariCfg
+  );
+  assert.equal(eligible.eligible, true);
+  assert.equal(eligible.label, "ai:ready");
+
+  const lowConfidence = assessAutoFix(
+    {
+      category: "bug",
+      confidence: "medium",
+      suggested_labels: ["bug"],
+      worth_doing: "yes",
+      effort: "small",
+      affected_repos: ["komari"],
+      duplicate_of: null,
+    },
+    [],
+    komariCfg
+  );
+  assert.equal(lowConfidence.eligible, false);
+
+  const documented = assessAutoFix(
+    {
+      category: "feature",
+      confidence: "high",
+      suggested_labels: ["documentation"],
+      worth_doing: "yes",
+      effort: "small",
+      affected_repos: ["komari"],
+      duplicate_of: null,
+    },
+    [],
+    { ...komariCfg, auto_fix: { ...komariCfg.auto_fix, allow_documentation: true, categories: ["bug"] } }
+  );
+  assert.equal(documented.eligible, true);
+});
+
 test("safePublicText keeps Markdown formatting while neutralizing HTML, mentions, images, and external links", () => {
   const cleaned = safePublicText(
     "<!-- fake -->\n请排查：\n1. **检查** `Basic info uploaded successfully`\n2. hi @user <img src=x> ![a](https://evil.example/a.png)\n3. [外部](https://evil.example) / [内部](https://github.com/komari-monitor/komari/issues/498)"
@@ -182,6 +239,13 @@ test("safePublicText keeps Markdown formatting while neutralizing HTML, mentions
   assert.ok(cleaned.includes("1. "));
   assert.ok(cleaned.includes("外部"));
   assert.ok(cleaned.includes("[内部](https://github.com/komari-monitor/komari/issues/498)"));
+  const customOwner = safePublicText(
+    "[内部](https://github.com/example-org/example/issues/1) [外部](https://github.com/other-org/other/issues/2)",
+    3000,
+    "example-org"
+  );
+  assert.ok(customOwner.includes("[内部](https://github.com/example-org/example/issues/1)"));
+  assert.ok(!customOwner.includes("https://github.com/other-org/other/issues/2"));
 });
 
 test("shouldNotifyMaintainer filters out routine auto-replied items", () => {
@@ -335,6 +399,40 @@ test("plan skips when latest human comment is from a maintainer, unless user rep
   assert.equal((await plan(makeGithub([maintainerComment]), "komari-monitor", cfgNoSkip, { version: 1, entries: {} })).length, 1);
 });
 
+test("planAutoFix selects eligible labeled issues and skips blocked or already proposed ones", async () => {
+  const issues = [
+    { number: 1, state: "open", labels: [{ name: "ai:ready" }] },
+    { number: 2, state: "open", labels: [{ name: "ai:ready" }, { name: "security" }] },
+    { number: 3, state: "open", labels: [{ name: "ai:ready" }] },
+    { number: 4, state: "open", pull_request: {}, labels: [{ name: "ai:ready" }] },
+  ];
+  const fakeGithub = {
+    paginate: async (fn, params) => fn(params),
+    rest: {
+      issues: {
+        listForRepo: async () => issues,
+        get: async ({ issue_number }) => ({ data: issues.find((issue) => issue.number === issue_number) }),
+      },
+      pulls: {
+        list: async ({ head }) => head.endsWith("ai/issue-3") ? [{ number: 30 }] : [],
+      },
+    },
+  };
+  const cfg = {
+    repos: [{
+      name: "komari",
+      default_branch: "main",
+      auto_fix: {
+        enabled: true,
+        label: "ai:ready",
+        max_issues_per_run: 3,
+      },
+    }],
+  };
+  const targets = await planAutoFix(fakeGithub, "komari-monitor", cfg, {});
+  assert.deepEqual(targets, [{ repo: "komari", number: 1, default_branch: "main" }]);
+});
+
 test("publish applies only existing allowlisted labels and upserts bot comment safely", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "triage-test-"));
   const bundleDir = path.join(dir, "triage-komari-735");
@@ -405,6 +503,70 @@ test("publish applies only existing allowlisted labels and upserts bot comment s
   assert.ok(tg.includes("komari#735"));
   assert.ok(renderPublicComment(target, entries[0].report).includes("> 以下为自动回复"));
 
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("publish creates the automation label for an eligible low-risk report", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "triage-auto-fix-test-"));
+  const bundleDir = path.join(dir, "triage-komari-740");
+  fs.mkdirSync(bundleDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(bundleDir, "report.json"),
+    JSON.stringify({
+      category: "bug",
+      confidence: "high",
+      suggested_labels: ["bug"],
+      worth_doing: "yes",
+      effort: "small",
+      affected_repos: ["komari"],
+      related_files: ["komari/internal/example.go"],
+      duplicate_of: null,
+      should_comment_publicly: false,
+      public_reply: "",
+      maintainer_note: "已确认是小范围 Bug，可以自动生成 Draft PR。",
+    })
+  );
+  fs.writeFileSync(path.join(bundleDir, "issue-context.json"), JSON.stringify({ known_issue_numbers: [] }));
+
+  const addedLabels = [];
+  const createdLabels = [];
+  const fakeGithub = {
+    paginate: async (fn, params) => fn(params),
+    rest: {
+      issues: {
+        get: async () => ({ data: { number: 740, state: "open" } }),
+        listLabelsForRepo: async () => [{ name: "bug" }],
+        createLabel: async (payload) => createdLabels.push(payload),
+        addLabels: async ({ labels }) => addedLabels.push(...labels),
+        listComments: async () => [],
+      },
+    },
+  };
+
+  const target = {
+    repo: "komari",
+    number: 740,
+    fingerprint: "fedcba9876543210",
+    updated_at: "2026-12-22T00:00:00Z",
+    auto_label: true,
+    auto_comment: false,
+  };
+  const result = await publish(
+    fakeGithub,
+    "example-org",
+    {
+      label_definitions: { "ai:ready": { color: "0e8a16", description: "ready" } },
+      repos: [komariCfg],
+    },
+    [target],
+    dir,
+    { version: 1, entries: {} }
+  );
+
+  assert.equal(createdLabels.length, 1);
+  assert.equal(createdLabels[0].name, "ai:ready");
+  assert.deepEqual(addedLabels, ["bug", "ai:ready"]);
+  assert.equal(result.entries[0].report.auto_fix_eligible, true);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

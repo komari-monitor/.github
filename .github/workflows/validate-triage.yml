@@ -28,11 +28,11 @@ jobs:
           node-version: 22
 
       - name: Install PyYAML
-        run: python -m pip install --quiet PyYAML
+        run: python3 -m pip install --quiet PyYAML
 
       - name: Validate JSON, YAML, and Issue Forms
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           import json, yaml
           from pathlib import Path
 
@@ -40,6 +40,12 @@ jobs:
           assert isinstance(cfg.get("repos"), list) and len(cfg["repos"]) > 0
           for r in cfg["repos"]:
               assert r["name"] and isinstance(r["allowed_labels"], list)
+              policy = r.get("auto_fix", {})
+              if policy.get("enabled"):
+                  assert policy.get("label")
+                  assert policy.get("min_confidence") in {"high", "medium", "low"}
+                  assert isinstance(policy.get("efforts"), list) and policy["efforts"]
+                  assert isinstance(policy.get("categories"), list) and policy["categories"]
 
           json.loads(Path(".github/schemas/issue-triage.schema.json").read_text(encoding="utf-8"))
 
@@ -55,7 +61,7 @@ jobs:
           PY
 
       - name: Run Python unit tests
-        run: python -m unittest discover -s tests -v
+        run: python3 -m unittest discover -s tests -v
 
       - name: Run Node unit tests
         run: node --test tests/*.test.cjs

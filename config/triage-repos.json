@@ -13,7 +13,9 @@
     "duplicate": { "color": "cfd3d7", "description": "This issue or pull request already exists" },
     "documentation": { "color": "0075ca", "description": "Improvements or additions to documentation" },
     "agent": { "color": "1d76db", "description": "Related to komari-agent" },
-    "web": { "color": "5319e7", "description": "Related to komari-web" }
+    "web": { "color": "5319e7", "description": "Related to komari-web" },
+    "ai:ready": { "color": "0e8a16", "description": "Eligible for an automated low-risk Draft PR" },
+    "ai:needs-human": { "color": "b60205", "description": "Automation stopped and needs maintainer attention" }
   },
   "repos": [
     {
@@ -43,7 +45,15 @@
         "agent",
         "web"
       ],
-      "fix_verify": "CGO_ENABLED=1 go vet ./database/... ./internal/... ./web/... && CGO_ENABLED=1 go test ./internal/trafficledger/... ./web/rpc/jsonrpc/..."
+      "fix_verify": "CGO_ENABLED=1 go vet ./database/... ./internal/... ./web/... && CGO_ENABLED=1 go test ./internal/trafficledger/... ./web/rpc/jsonrpc/...",
+      "auto_fix": {
+        "enabled": true,
+        "label": "ai:ready",
+        "min_confidence": "high",
+        "efforts": ["trivial", "small"],
+        "categories": ["bug"],
+        "max_issues_per_run": 1
+      }
     },
     {
       "name": "komari-agent",
@@ -70,7 +80,15 @@
         "duplicate",
         "documentation"
       ],
-      "fix_verify": "go vet ./... && go test ./..."
+      "fix_verify": "go vet ./... && go test ./...",
+      "auto_fix": {
+        "enabled": true,
+        "label": "ai:ready",
+        "min_confidence": "high",
+        "efforts": ["trivial", "small"],
+        "categories": ["bug"],
+        "max_issues_per_run": 1
+      }
     },
     {
       "name": "komari-web",
@@ -97,7 +115,15 @@
         "duplicate",
         "documentation"
       ],
-      "fix_verify": "npx tsc -b && npx vite build"
+      "fix_verify": "npx tsc -b && npx vite build",
+      "auto_fix": {
+        "enabled": true,
+        "label": "ai:ready",
+        "min_confidence": "high",
+        "efforts": ["trivial", "small"],
+        "categories": ["bug"],
+        "max_issues_per_run": 1
+      }
     },
     {
       "name": "komari-document",
@@ -124,7 +150,16 @@
         "duplicate",
         "documentation"
       ],
-      "fix_verify": "npm run build"
+      "fix_verify": "npm run build",
+      "auto_fix": {
+        "enabled": true,
+        "label": "ai:ready",
+        "min_confidence": "high",
+        "efforts": ["trivial", "small"],
+        "categories": ["bug", "feature"],
+        "allow_documentation": true,
+        "max_issues_per_run": 2
+      }
     },
     {
       "name": "theme-market",
@@ -151,7 +186,16 @@
         "duplicate",
         "documentation"
       ],
-      "fix_verify": "node scripts/check-catalog-order.mjs && python3 -m unittest discover -s tests && node --test tests/*.test.cjs"
+      "fix_verify": "node scripts/check-catalog-order.mjs && python3 -m unittest discover -s tests && node --test tests/*.test.cjs",
+      "auto_fix": {
+        "enabled": false,
+        "label": "ai:ready",
+        "min_confidence": "high",
+        "efforts": ["trivial", "small"],
+        "categories": ["bug", "feature"],
+        "allow_documentation": true,
+        "max_issues_per_run": 1
+      }
     }
   ]
 }

@@ -1,6 +1,26 @@
-name: Maintainer Issue Draft PR
+name: AI Issue Draft PR
 
 on:
+  workflow_call:
+    inputs:
+      repo:
+        description: Target repo short name
+        required: true
+        type: string
+      issue_number:
+        description: Issue number to attempt fixing
+        required: true
+        type: string
+      guidance:
+        description: Optional maintainer guidance or scope constraints
+        required: false
+        default: ""
+        type: string
+      automation:
+        description: Run only when the repository policy marks the issue as low-risk
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       repo:
@@ -16,6 +36,11 @@ on:
         required: false
         type: string
         default: ""
+      automation:
+        description: Run only when the repository policy marks the issue as low-risk
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,7 +51,7 @@ concurrency:
 
 jobs:
   authorize-and-fix:
-    if: github.ref_name == github.event.repository.default_branch
+    if: github.event_name == 'workflow_call' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -35,6 +60,10 @@ jobs:
           path: control
           persist-credentials: false
 
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
       - id: auth
         uses: ./control/.github/actions/resolve-gh-token
         with:
@@ -42,7 +71,7 @@ jobs:
           app-private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
           pat: ${{ secrets.TRIAGE_GH_TOKEN }}
           owner: ${{ github.repository_owner }}
-          permission-issues: read
+          permission-issues: write
           permission-contents: write
           permission-pull-requests: write
           permission-metadata: read
@@ -53,6 +82,8 @@ jobs:
           TARGET_REPO: ${{ inputs.repo }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           ACTOR: ${{ github.actor }}
+          AUTOMATION: ${{ inputs.automation }}
+          EVENT_NAME: ${{ github.event_name }}
         with:
           github-token: ${{ steps.auth.outputs.token }}
           script: |
@@ -62,13 +93,19 @@ jobs:
             if (!repoCfg) throw new Error(`Repo not allowed: ${process.env.TARGET_REPO}`);
             if (!/^[1-9][0-9]*$/.test(process.env.ISSUE_NUMBER)) throw new Error("Invalid issue number");
 
-            const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({
-              owner: context.repo.owner,
-              repo: repoCfg.name,
-              username: process.env.ACTOR,
-            });
-            if (!["admin", "write"].includes(perm.permission)) {
-              throw new Error(`Actor ${process.env.ACTOR} lacks write/admin permission (got: ${perm.permission})`);
+            const automated = process.env.AUTOMATION === "true";
+            if (automated && process.env.EVENT_NAME !== "workflow_call") {
+              throw new Error("Autonomous fixing is only allowed through issue-auto-fix.yml");
+            }
+            if (!automated) {
+              const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({
+                owner: context.repo.owner,
+                repo: repoCfg.name,
+                username: process.env.ACTOR,
+              });
+              if (!["admin", "write"].includes(perm.permission)) {
+                throw new Error(`Actor ${process.env.ACTOR} lacks write/admin permission (got: ${perm.permission})`);
+              }
             }
 
             const { data: issue } = await github.rest.issues.get({
@@ -78,6 +115,18 @@ jobs:
             });
             if (issue.pull_request || issue.state !== "open") {
               throw new Error("Target must be an open issue");
+            }
+            if (automated) {
+              const policy = repoCfg.auto_fix || {};
+              const labels = (issue.labels || []).map((label) => label.name || label);
+              const requiredLabel = policy.label || "ai:ready";
+              const blockedLabels = new Set(policy.blocked_labels || ["ai:needs-human", "security", "wontfix", "invalid"]);
+              if (!policy.enabled || !labels.includes(requiredLabel)) {
+                throw new Error(`Issue is not eligible for autonomous fixing: missing ${requiredLabel} or policy disabled`);
+              }
+              if (labels.some((label) => blockedLabels.has(label))) {
+                throw new Error("Issue has a label that blocks autonomous fixing");
+              }
             }
             core.setOutput("default_branch", repoCfg.default_branch || "main");
             core.setOutput("verify_command", repoCfg.fix_verify || "");
@@ -102,8 +151,8 @@ jobs:
           RELATED: ${{ steps.verify-actor.outputs.related_repos }}
           GH_READ_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
-          git -C work checkout -b "ai/issue-${ISSUE_NUMBER}"
-          python - <<'PY'
+          git -C work checkout -B "ai/issue-${ISSUE_NUMBER}"
+          python3 - <<'PY'
           import json, os, subprocess, urllib.request
           from pathlib import Path
 
@@ -131,12 +180,21 @@ jobs:
 
           issue = gh_get(f"https://api.github.com/repos/{owner}/{repo}/issues/{num}")
           comments = gh_get(f"https://api.github.com/repos/{owner}/{repo}/issues/{num}/comments?per_page=30")
+          guide_path = Path("control/config/repo-guides") / f"{repo}.md"
+          repo_guide = guide_path.read_text(encoding="utf-8") if guide_path.is_file() else ""
           payload = {
               "repo": repo,
               "number": num,
               "default_branch": os.environ["DEFAULT_BRANCH"],
               "verify_command": os.environ["VERIFY_COMMAND"],
               "guidance": os.environ.get("GUIDANCE", ""),
+              "html_url": issue.get("html_url", ""),
+              "author": (issue.get("user") or {}).get("login", ""),
+              "labels": [
+                  label.get("name", "") if isinstance(label, dict) else str(label)
+                  for label in issue.get("labels", [])
+              ],
+              "state": issue.get("state", ""),
               "title": issue.get("title", ""),
               "body": (issue.get("body") or "")[:16000],
               "comments": [
@@ -148,6 +206,7 @@ jobs:
               ],
           }
           (ctx / "task.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          (ctx / "repo-guide.md").write_text(repo_guide, encoding="utf-8")
           PY
 
       - name: Resolve Responses API endpoint
@@ -156,7 +215,7 @@ jobs:
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           import os
           from urllib.parse import urlparse
           base = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
@@ -181,6 +240,86 @@ jobs:
           model: ${{ vars.OPENAI_MODEL }}
           allow-bots: true
 
+      - name: Remove task context before validation
+        run: rm -rf work/.fix-context
+
+      - name: Check generated changes and run repository verification
+        id: verify
+        working-directory: work
+        env:
+          VERIFY_COMMAND: ${{ steps.verify-actor.outputs.verify_command }}
+          GITHUB_TOKEN: ""
+          GH_TOKEN: ""
+          OPENAI_API_KEY: ""
+          TRIAGE_GH_TOKEN: ""
+          TRIAGE_APP_PRIVATE_KEY: ""
+        continue-on-error: true
+        run: |
+          set +e
+
+          safety_status=passed
+          if ! git diff --check; then
+            safety_status=failed
+            echo "git diff --check failed"
+          fi
+
+          untracked_files=$(git ls-files --others --exclude-standard)
+          while IFS= read -r file; do
+            [ -n "${file:-}" ] || continue
+            git add -N -- "$file"
+          done <<< "$untracked_files"
+          if ! git diff --check; then
+            safety_status=failed
+            echo "git diff --check failed after staging new files"
+          fi
+
+          file_count=0
+          added_lines=0
+          deleted_lines=0
+          while IFS=$'\t' read -r added deleted file; do
+            [ -n "${file:-}" ] || continue
+            case "$added" in
+              ''|'-') added=0 ;;
+            esac
+            case "$deleted" in
+              ''|'-') deleted=0 ;;
+            esac
+            file_count=$((file_count + 1))
+            added_lines=$((added_lines + ${added:-0}))
+            deleted_lines=$((deleted_lines + ${deleted:-0}))
+            case "$file" in
+              .github/*|.git/*|.env|.env.*|*.pem|*.key|*secret*|*credential*)
+                echo "blocked sensitive path: $file"
+                safety_status=failed
+                ;;
+            esac
+          done < <(git diff --numstat)
+
+          if [ "$file_count" -gt 40 ] || [ "$added_lines" -gt 1200 ] || [ "$deleted_lines" -gt 800 ]; then
+            echo "change size exceeds the safe Draft PR limit: files=$file_count added=$added_lines deleted=$deleted_lines"
+            safety_status=failed
+          fi
+
+          verify_status=skipped
+          if [ -n "${VERIFY_COMMAND// }" ]; then
+            echo "Running configured verification command"
+            if timeout 15m bash -lc "$VERIFY_COMMAND"; then
+              verify_status=passed
+            else
+              verify_status=failed
+            fi
+          else
+            echo "No repository verification command configured"
+          fi
+
+          echo "safety_status=$safety_status" >> "$GITHUB_OUTPUT"
+          echo "verify_status=$verify_status" >> "$GITHUB_OUTPUT"
+          echo "Changed files: $file_count, added lines: $added_lines, deleted lines: $deleted_lines"
+          echo "Verification: $verify_status"
+          if [ "$safety_status" != "passed" ]; then
+            exit 1
+          fi
+
       - name: Commit, push branch, and open Draft PR
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
@@ -188,17 +327,35 @@ jobs:
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           DEFAULT_BRANCH: ${{ steps.verify-actor.outputs.default_branch }}
           PUSH_TOKEN: ${{ steps.auth.outputs.token }}
+          AUTOMATION: ${{ inputs.automation }}
+          SAFETY_STATUS: ${{ steps.verify.outputs.safety_status }}
+          VERIFY_STATUS: ${{ steps.verify.outputs.verify_status }}
         with:
           github-token: ${{ steps.auth.outputs.token }}
           script: |
             const { execFileSync } = require("child_process");
             const fs = require("fs");
+            const { safePublicText } = require("./scripts/triage.cjs");
             const repo = process.env.TARGET_REPO;
             const num = process.env.ISSUE_NUMBER;
             const branch = `ai/issue-${num}`;
             const base = process.env.DEFAULT_BRANCH;
+            const automated = process.env.AUTOMATION === "true";
+            const safetyStatus = process.env.SAFETY_STATUS || "unknown";
+            const verifyStatus = process.env.VERIFY_STATUS || "unknown";
 
             if (branch === base) throw new Error("Refusing to push default branch");
+            if (safetyStatus !== "passed") {
+              throw new Error(`Generated changes failed safety checks: ${safetyStatus}`);
+            }
+            const { data: currentIssue } = await github.rest.issues.get({
+              owner: context.repo.owner,
+              repo,
+              issue_number: Number(num),
+            });
+            if (currentIssue.pull_request || currentIssue.state !== "open") {
+              throw new Error("Issue was closed or converted while the fix was running");
+            }
             fs.rmSync("work/.fix-context", { recursive: true, force: true });
 
             const git = (...args) => execFileSync("git", ["-C", "work", ...args], { encoding: "utf8" }).trim();
@@ -229,12 +386,13 @@ jobs:
             );
 
             const bodyText = fs.existsSync(`${process.env.RUNNER_TEMP}/pr-body.md`)
-              ? fs.readFileSync(`${process.env.RUNNER_TEMP}/pr-body.md`, "utf8").trim()
+              ? safePublicText(fs.readFileSync(`${process.env.RUNNER_TEMP}/pr-body.md`, "utf8"), 12000, context.repo.owner)
               : "";
             const prBody = [
               `Refs #${num}`,
               "",
-              "> 本 PR 由维护者手动触发 AI 生成（Draft），请务必审阅差异与测试结果后再合并。",
+              "> 本 PR 由 AI 生成，当前为 Draft。最终合并必须由维护者完成。",
+              `> 安全检查：${safetyStatus} | 仓库验证：${verifyStatus}`,
               "",
               bodyText,
             ].join("\n");
@@ -245,6 +403,19 @@ jobs:
               head: `${context.repo.owner}:${branch}`,
               state: "open",
             });
+            const clearAutomationLabel = async () => {
+              if (!automated) return;
+              try {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo,
+                  issue_number: Number(num),
+                  name: "ai:ready",
+                });
+              } catch (err) {
+                core.warning(`Unable to remove ai:ready after creating the Draft PR: ${err.message}`);
+              }
+            };
             if (existing.data.length > 0) {
               await github.rest.pulls.update({
                 owner: context.repo.owner,
@@ -252,6 +423,7 @@ jobs:
                 pull_number: existing.data[0].number,
                 body: prBody,
               });
+              await clearAutomationLabel();
               core.notice(`Updated existing Draft PR #${existing.data[0].number}`);
               return;
             }
@@ -264,4 +436,5 @@ jobs:
               body: prBody,
               draft: true,
             });
+            await clearAutomationLabel();
             core.notice(`Created Draft PR: ${pr.html_url}`);

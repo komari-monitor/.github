@@ -131,12 +131,12 @@ jobs:
           ISSUE_NUMBER: ${{ matrix.target.number }}
           GH_READ_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           import json, os, subprocess
           cfg = json.loads(open("config/triage-repos.json", encoding="utf-8").read())
           subprocess.run(
               [
-                  "python",
+                  "python3",
                   "scripts/prepare_issue_context.py",
                   "--owner", os.environ["OWNER"],
                   "--repo", os.environ["REPO"],
@@ -155,7 +155,7 @@ jobs:
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           import os
           from urllib.parse import urlparse
           base = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
@@ -294,7 +294,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || vars.TELEGRAM_CHAT_ID }}
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           import json, os, urllib.request
           from pathlib import Path
 

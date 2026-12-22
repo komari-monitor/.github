@@ -21,6 +21,7 @@ const VALID_WORTH_DOING = new Set(["yes", "maybe", "no", "needs_more_info"]);
 const VALID_EFFORT = new Set(["trivial", "small", "medium", "large", "unknown"]);
 const DEFAULT_COMMENT_CATEGORIES = ["needs_info", "question", "duplicate"];
 const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const DEFAULT_AUTO_FIX_LABEL = "ai:ready";
 
 // Hard guardrail: even if prompt injection or model drift produces refusal text,
 // never auto-publish a rejection or issue-closing promise on behalf of maintainers.
@@ -133,16 +134,18 @@ function saveState(filePath, state) {
   fs.writeFileSync(filePath, JSON.stringify(pruned, null, 2) + "\n", "utf8");
 }
 
-function safePublicText(text, maxLen = 3000) {
+function safePublicText(text, maxLen = 3000, allowedGitHubOwner = "komari-monitor") {
+  const ownerPattern = String(allowedGitHubOwner || "komari-monitor").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const allowedGitHubURL = new RegExp(`^https://github\\.com/${ownerPattern}(?:/|$)`, "i");
   return normalizeText(text)
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/</g, "&lt;")
     .replace(/@/g, "＠")
     // Block external Markdown image embeds while preserving normal punctuation.
     .replace(/!\[/g, "！[")
-    // Allow only links to komari-monitor on GitHub; unwrap other links to plain label text.
+    // Allow only links to the configured GitHub owner; unwrap other links to plain label text.
     .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g, (full, label, url) => {
-      if (/^https:\/\/github\.com\/komari-monitor(?:\/|$)/i.test(url)) {
+      if (allowedGitHubURL.test(url)) {
         return `[${label}](${url})`;
       }
       return label;
@@ -188,7 +191,48 @@ function mapLabels(semanticLabels, repoCfg) {
   return mapped;
 }
 
-function validateReport(rawText, target, contextPayload, repoCfg) {
+function assessAutoFix(parsed, warnings, repoCfg) {
+  const policy = repoCfg?.auto_fix;
+  if (!policy?.enabled) {
+    return { eligible: false, reason: "仓库未启用自动修复" };
+  }
+  if (warnings.length > 0) {
+    return { eligible: false, reason: "报告存在校验警告" };
+  }
+  if (parsed.duplicate_of !== null && parsed.duplicate_of !== undefined) {
+    return { eligible: false, reason: "重复 Issue 不进入代码修复" };
+  }
+  if (parsed.worth_doing !== "yes") {
+    return { eligible: false, reason: "Issue 尚未判断为值得直接处理" };
+  }
+  const minConfidence = policy.min_confidence || "high";
+  if (parsed.confidence !== minConfidence) {
+    return { eligible: false, reason: `置信度不足，要求 ${minConfidence}` };
+  }
+  const efforts = Array.isArray(policy.efforts) && policy.efforts.length > 0
+    ? policy.efforts
+    : ["trivial", "small"];
+  if (!efforts.includes(parsed.effort)) {
+    return { eligible: false, reason: "工作量超过自动修复范围" };
+  }
+  const categories = Array.isArray(policy.categories) && policy.categories.length > 0
+    ? policy.categories
+    : ["bug"];
+  const isDocumentationFix = parsed.suggested_labels.includes("documentation");
+  if (!categories.includes(parsed.category) && !(policy.allow_documentation && isDocumentationFix)) {
+    return { eligible: false, reason: "分类不在自动修复范围" };
+  }
+  if (!Array.isArray(parsed.affected_repos) || parsed.affected_repos.length === 0) {
+    return { eligible: false, reason: "没有确定受影响仓库" };
+  }
+  return {
+    eligible: true,
+    reason: "高置信度、低工作量且通过分诊校验",
+    label: policy.label || DEFAULT_AUTO_FIX_LABEL,
+  };
+}
+
+function validateReport(rawText, target, contextPayload, repoCfg, allowedGitHubOwner = "komari-monitor") {
   const parsed = typeof rawText === "string" ? JSON.parse(rawText) : rawText;
   if (!parsed || typeof parsed !== "object") {
     throw new Error("Triage report must be a JSON object");
@@ -230,13 +274,13 @@ function validateReport(rawText, target, contextPayload, repoCfg) {
   const relatedFiles = (Array.isArray(parsed.related_files) ? parsed.related_files : [])
     .filter(isSafeRelativePath)
     .map((f) => f.trim())
-    .slice(0, 12);
+    .slice(0, 6);
 
   const mappedLabels = mapLabels(parsed.suggested_labels, repoCfg);
 
   const commentCategories = new Set(repoCfg.comment_categories || DEFAULT_COMMENT_CATEGORIES);
   let shouldComment = parsed.should_comment_publicly;
-  const sanitizedReply = safePublicText(parsed.public_reply);
+  const sanitizedReply = safePublicText(parsed.public_reply, 3000, allowedGitHubOwner);
 
   if (shouldComment && !commentCategories.has(parsed.category)) {
     warnings.push(`分类 ${parsed.category} 不允许自动公开回复，已拦截`);
@@ -250,6 +294,8 @@ function validateReport(rawText, target, contextPayload, repoCfg) {
     shouldComment = false;
   }
 
+  const autoFix = assessAutoFix({ ...parsed, affected_repos: affectedRepos }, warnings, repoCfg);
+
   return {
     category: parsed.category,
     confidence: parsed.confidence,
@@ -262,6 +308,9 @@ function validateReport(rawText, target, contextPayload, repoCfg) {
     should_comment_publicly: shouldComment,
     public_reply: sanitizedReply,
     maintainer_note: normalizeText(parsed.maintainer_note).slice(0, 6000),
+    auto_fix_eligible: autoFix.eligible,
+    auto_fix_reason: autoFix.reason,
+    auto_fix_label: autoFix.label || "",
     warnings,
   };
 }
@@ -277,7 +326,7 @@ function renderPublicComment(target, report) {
 
 function renderSummary(owner, entries, runUrl) {
   const lines = [
-    "# Komari Issue 分诊报告（仅维护者可见）",
+    `# ${owner} Issue 分诊报告（仅维护者可见）`,
     "",
     `运行记录：[GitHub Actions](${runUrl})`,
     "",
@@ -316,7 +365,8 @@ function renderSummary(owner, entries, runUrl) {
     lines.push(
       `- 分类：\`${r.category}\` | 置信度：\`${r.confidence}\` | 建议度：\`${r.worth_doing}\` | 工作量：\`${r.effort}\``,
       `- 涉及仓库：${r.affected_repos.length ? r.affected_repos.map((x) => `\`${x}\``).join(", ") : "未指定"}`,
-      `- 相关文件：${r.related_files.length ? r.related_files.map((x) => `\`${x}\``).join(", ") : "无"}`
+      `- 相关文件：${r.related_files.length ? r.related_files.map((x) => `\`${x}\``).join(", ") : "无"}`,
+      `- 自动修复：${r.auto_fix_eligible ? `候选（${r.auto_fix_reason}）` : `否（${r.auto_fix_reason}）`}`
     );
     if (r.duplicate_of) {
       lines.push(`- 疑似重复：#${r.duplicate_of}`);
@@ -341,6 +391,7 @@ function shouldNotifyMaintainer(item) {
   if (!item?.report) return true;
   const r = item.report;
   if (Array.isArray(r.warnings) && r.warnings.length > 0) return true;
+  if (r.auto_fix_eligible) return false;
   if (r.category === "bug" || r.category === "feature") return true;
   if (r.worth_doing === "yes" || r.worth_doing === "maybe") return true;
   // If bot did not post a public reply (e.g. theme-market or suppressed), notify maintainer so it isn't missed.
@@ -351,7 +402,7 @@ function shouldNotifyMaintainer(item) {
 function renderTelegramDigest(owner, entries, runUrl) {
   const notable = entries.filter(shouldNotifyMaintainer);
   if (!notable.length) return "";
-  const lines = [`<b>Komari Issue 分诊（${notable.length} 条需关注）</b>`];
+  const lines = [`<b>${escapeHtml(owner)} Issue 分诊（${notable.length} 条需关注）</b>`];
   for (const item of notable) {
     const url = `https://github.com/${owner}/${item.target.repo}/issues/${item.target.number}`;
     if (!item.report) {
@@ -458,6 +509,72 @@ async function plan(github, owner, cfg, state, options = {}) {
   return targets;
 }
 
+async function planAutoFix(github, owner, cfg, options = {}) {
+  const inputRepo = String(options.repo || "").trim();
+  const inputIssue = String(options.issueNumber || "").trim();
+  if (inputIssue && (!inputRepo || !/^[1-9][0-9]*$/.test(inputIssue))) {
+    throw new Error("issue_number requires a valid repo and positive integer");
+  }
+  const repoMap = new Map((cfg.repos || []).map((entry) => [entry.name, entry]));
+  if (inputRepo && !repoMap.has(inputRepo)) {
+    throw new Error(`Repo not in config/triage-repos.json: ${inputRepo}`);
+  }
+
+  const defaultBlocked = new Set(["ai:needs-human", "security", "wontfix", "invalid"]);
+  const entries = inputRepo ? [repoMap.get(inputRepo)] : (cfg.repos || []);
+  const configuredMax = entries
+    .map((entry) => Number(entry.auto_fix?.max_issues_per_run) || 0)
+    .filter((value) => value > 0);
+  const maxTargets = Math.max(1, Number(options.maxTargets) || 0, ...configuredMax);
+  const targets = [];
+
+  for (const entry of entries) {
+    const policy = entry.auto_fix || {};
+    if (!policy.enabled) continue;
+    const requiredLabel = policy.label || DEFAULT_AUTO_FIX_LABEL;
+    const issues = inputIssue
+      ? [(await github.rest.issues.get({
+          owner,
+          repo: entry.name,
+          issue_number: Number(inputIssue),
+        })).data]
+      : await github.paginate(github.rest.issues.listForRepo, {
+          owner,
+          repo: entry.name,
+          state: "open",
+          sort: "updated",
+          direction: "asc",
+          per_page: 50,
+        });
+
+    for (const issue of issues) {
+      if (!issue || issue.pull_request || issue.state !== "open") continue;
+      const labels = new Set((issue.labels || []).map((label) => label.name || label));
+      if (!labels.has(requiredLabel)) continue;
+      const blocked = new Set(policy.blocked_labels || [...defaultBlocked]);
+      if ([...labels].some((label) => blocked.has(label))) continue;
+
+      const branch = `ai/issue-${issue.number}`;
+      const existingPRs = await github.paginate(github.rest.pulls.list, {
+        owner,
+        repo: entry.name,
+        state: "all",
+        head: `${owner}:${branch}`,
+        per_page: 20,
+      });
+      if (existingPRs.length > 0) continue;
+
+      targets.push({
+        repo: entry.name,
+        number: issue.number,
+        default_branch: entry.default_branch || "main",
+      });
+      if (targets.length >= maxTargets) return targets;
+    }
+  }
+  return targets;
+}
+
 async function upsertBotComment(github, owner, repo, issueNumber, markerPrefix, body) {
   const comments = await github.paginate(github.rest.issues.listComments, {
     owner,
@@ -527,7 +644,7 @@ async function publish(github, owner, cfg, targets, reportsDir, state, options =
 
     let report;
     try {
-      report = validateReport(fs.readFileSync(reportPath, "utf8"), target, contextPayload, repoCfg);
+      report = validateReport(fs.readFileSync(reportPath, "utf8"), target, contextPayload, repoCfg, owner);
     } catch (err) {
       entries.push({ target, report: null, error: err.message });
       continue;
@@ -545,21 +662,53 @@ async function publish(github, owner, cfg, targets, reportsDir, state, options =
       if (freshIssue.state !== "open" || freshIssue.pull_request) {
         report.warnings.push("Issue 已关闭，跳过打标与回复");
       } else {
-        if (target.auto_label && report.mapped_labels.length > 0) {
+        if (target.auto_label) {
           const existingLabels = await getExistingLabels(target.repo);
-          const toAdd = report.mapped_labels.filter((l) => existingLabels.has(l));
-          const missing = report.mapped_labels.filter((l) => !existingLabels.has(l));
-          if (missing.length) {
-            report.warnings.push(`目标仓库缺少标签，已跳过：${missing.join(", ")}`);
+          if (report.mapped_labels.length > 0) {
+            const toAdd = report.mapped_labels.filter((l) => existingLabels.has(l));
+            const missing = report.mapped_labels.filter((l) => !existingLabels.has(l));
+            if (missing.length) {
+              report.warnings.push(`目标仓库缺少标签，已跳过：${missing.join(", ")}`);
+            }
+            if (toAdd.length > 0) {
+              await github.rest.issues.addLabels({
+                owner,
+                repo: target.repo,
+                issue_number: target.number,
+                labels: toAdd,
+              });
+              appliedLabels = toAdd;
+            }
           }
-          if (toAdd.length > 0) {
-            await github.rest.issues.addLabels({
-              owner,
-              repo: target.repo,
-              issue_number: target.number,
-              labels: toAdd,
-            });
-            appliedLabels = toAdd;
+
+          if (report.auto_fix_eligible && report.auto_fix_label) {
+            if (!existingLabels.has(report.auto_fix_label)) {
+              const definition = cfg.label_definitions?.[report.auto_fix_label] || {
+                color: "0e8a16",
+                description: "Eligible for an automated low-risk Draft PR",
+              };
+              try {
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo: target.repo,
+                  name: report.auto_fix_label,
+                  color: definition.color,
+                  description: definition.description,
+                });
+                existingLabels.add(report.auto_fix_label);
+              } catch (err) {
+                report.warnings.push(`自动修复标签创建失败：${err.message}`);
+              }
+            }
+            if (existingLabels.has(report.auto_fix_label)) {
+              await github.rest.issues.addLabels({
+                owner,
+                repo: target.repo,
+                issue_number: target.number,
+                labels: [report.auto_fix_label],
+              });
+              appliedLabels.push(report.auto_fix_label);
+            }
           }
         }
 
@@ -609,12 +758,14 @@ module.exports = {
   mapLabels,
   markerFor,
   plan,
+  planAutoFix,
   pruneState,
   publish,
   renderPublicComment,
   renderSummary,
   renderTelegramDigest,
   safePublicText,
+  assessAutoFix,
   saveState,
   shouldNotifyMaintainer,
   upsertBotComment,

@@ -78,5 +78,5 @@ gh workflow run issue-triage.yml -R komari-monitor/.github \
 
 ## 五、关于 `issue-fix.yml`（手动 Draft PR）
 
-- **只能**通过 `workflow_dispatch` 手动触发，并强制校验 `github.actor` 对目标仓库拥有 `write` 或 `admin` 权限。
-- 始终在独立分支 `ai/issue-<n>` 提交并创建 **Draft PR**，不会推送默认分支或自动合并，PR 正文使用 `Refs #n`（避免误自动关单）。
+- `issue-fix.yml` 支持 `workflow_dispatch` 手动触发，也支持由 `issue-auto-fix.yml` 以低风险策略调用。手动触发会强制校验 `github.actor` 对目标仓库拥有 `write` 或 `admin` 权限，自动触发只接受分诊产生的 `ai:ready` 标签。
+- 始终在独立分支 `ai/issue-<n>` 提交并创建 **Draft PR**，不会推送默认分支或自动合并，PR 正文使用 `Refs #n`（避免误自动关单）。最终合并必须由维护者完成。
