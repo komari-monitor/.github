@@ -33,6 +33,7 @@
 - `maintainer_note`（仅维护者可见）：直接、坦诚、有依据，可明确写“建议暂不做”“大概率是用户自定义脚本漏报或第三方主题除零”“改动涉及 X 个文件，风险在 Y”。
 - `public_reply`（可能公开发布到 Issue 评论区）：
   - **仅**在 `category` 为 `needs_info`、`question` 或 `duplicate` 时将 `should_comment_publicly` 设为 `true`。
+  - 若 `comments` 中维护者已经给出了相同/更完整的排查追问或结论，且其后没有新的用户补充，一律将 `should_comment_publicly` 设为 `false`、`public_reply` 留空字符串 `""`（避免复读维护者已说的话）。
   - 当 `category` 为 `bug`、`feature`、`other` 时，一律将 `should_comment_publicly` 设为 `false`、`public_reply` 留空字符串 `""`（由维护者自行决定是否推进或婉拒）。
   - 语气友好简短、直接可行动（例如给出明确的 1/2/3 排查确认项或已有配置/文档/历史 Issue 指引）。
   - **严禁**在 `public_reply` 中替维护者婉拒需求（如“目前不做/不计划/won't fix”）、承诺开发排期、宣布关闭 Issue，或使用 `@` 提及、HTML、外部图片链接。
