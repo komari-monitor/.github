@@ -4,7 +4,7 @@
   "skip_if_maintainer_replied": true,
   "max_images_per_issue": 4,
   "max_image_bytes": 5242880,
-  "comment_categories": ["needs_info", "question", "duplicate"],
+  "comment_categories": ["needs_info", "question", "duplicate", "other", "bug", "feature"],
   "label_definitions": {
     "bug": { "color": "d73a4a", "description": "Something isn't working" },
     "enhancement": { "color": "a2eeef", "description": "New feature or request" },
@@ -23,7 +23,7 @@
       "skip_labels": ["wontfix", "invalid"],
       "auto_label": true,
       "auto_comment": true,
-      "comment_categories": ["needs_info", "question", "duplicate"],
+      "comment_categories": ["needs_info", "question", "duplicate", "other", "bug", "feature"],
       "label_map": {
         "bug": "bug",
         "enhancement": "enhancement",
@@ -52,7 +52,7 @@
       "skip_labels": ["wontfix", "invalid"],
       "auto_label": true,
       "auto_comment": true,
-      "comment_categories": ["needs_info", "question", "duplicate"],
+      "comment_categories": ["needs_info", "question", "duplicate", "other", "bug", "feature"],
       "label_map": {
         "bug": "bug",
         "enhancement": "enhancement",
@@ -79,7 +79,7 @@
       "skip_labels": ["wontfix", "invalid"],
       "auto_label": true,
       "auto_comment": true,
-      "comment_categories": ["needs_info", "question", "duplicate"],
+      "comment_categories": ["needs_info", "question", "duplicate", "other", "bug", "feature"],
       "label_map": {
         "bug": "bug",
         "enhancement": "enhancement",
@@ -106,7 +106,7 @@
       "skip_labels": ["wontfix", "invalid"],
       "auto_label": true,
       "auto_comment": true,
-      "comment_categories": ["needs_info", "question", "duplicate"],
+      "comment_categories": ["needs_info", "question", "duplicate", "other", "bug", "feature"],
       "label_map": {
         "bug": "bug",
         "enhancement": "enhancement",
@@ -133,7 +133,7 @@
       "skip_labels": ["theme-submission", "wontfix", "invalid"],
       "auto_label": false,
       "auto_comment": false,
-      "comment_categories": ["needs_info", "question", "duplicate"],
+      "comment_categories": ["needs_info", "question", "duplicate", "other", "bug", "feature"],
       "label_map": {
         "bug": "bug",
         "enhancement": "enhancement",

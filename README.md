@@ -17,4 +17,4 @@
 
 详细配置步骤见 [docs/github-app-setup.md](docs/github-app-setup.md)（同时支持 **Fine-grained PAT** 和 **GitHub App** 两种方式）。
 
-默认 `komari`、`komari-agent`、`komari-web`、`komari-document` 已启用 `auto_label: true` 与 `auto_comment: true`（仅对 `needs_info` / `question` / `duplicate` 发公开回复，且内置拒单/关单表述硬拦截）；`theme-market` 保持两者均为 `false`。
+默认 `komari`、`komari-agent`、`komari-web`、`komari-document` 已启用 `auto_label: true` 与 `auto_comment: true`（覆盖全部 6 类 Issue，内置拒单/关单表述硬拦截与内容转义，且不复读维护者已回复的内容）；`theme-market` 保持两者均为 `false`。

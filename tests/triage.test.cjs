@@ -101,8 +101,9 @@ test("validateReport maps labels, verifies duplicate_of, filters paths, and bloc
   assert.ok(!out.public_reply.includes("@admin"));
 });
 
-test("validateReport blocks public replies on feature/bug categories", () => {
-  const out = validateReport(
+test("validateReport enforces repo comment_categories and allows safe feature replies when enabled", () => {
+  const restrictedCfg = { ...komariCfg, comment_categories: ["needs_info", "question", "duplicate"] };
+  const blocked = validateReport(
     {
       category: "feature",
       confidence: "medium",
@@ -113,15 +114,57 @@ test("validateReport blocks public replies on feature/bug categories", () => {
       related_files: [],
       duplicate_of: null,
       should_comment_publicly: true,
-      public_reply: "Looks interesting!",
+      public_reply: "已收到建议，具体是否实现待维护者评估。",
       maintainer_note: "需要评估成本。",
     },
     { number: 736 },
     { known_issue_numbers: [] },
-    komariCfg
+    restrictedCfg
   );
-  assert.equal(out.should_comment_publicly, false);
-  assert.ok(out.warnings.some((w) => w.includes("不允许自动公开回复")));
+  assert.equal(blocked.should_comment_publicly, false);
+  assert.ok(blocked.warnings.some((w) => w.includes("不允许自动公开回复")));
+
+  const fullCfg = { ...komariCfg, comment_categories: ["needs_info", "question", "duplicate", "other", "bug", "feature"] };
+  const allowed = validateReport(
+    {
+      category: "feature",
+      confidence: "medium",
+      suggested_labels: ["enhancement"],
+      worth_doing: "maybe",
+      effort: "large",
+      affected_repos: ["komari"],
+      related_files: [],
+      duplicate_of: null,
+      should_comment_publicly: true,
+      public_reply: "已收到建议，具体是否实现待维护者评估。",
+      maintainer_note: "需要评估成本。",
+    },
+    { number: 736 },
+    { known_issue_numbers: [] },
+    fullCfg
+  );
+  assert.equal(allowed.should_comment_publicly, true);
+
+  const refusedFeature = validateReport(
+    {
+      category: "feature",
+      confidence: "medium",
+      suggested_labels: ["enhancement"],
+      worth_doing: "no",
+      effort: "large",
+      affected_repos: ["komari"],
+      related_files: [],
+      duplicate_of: null,
+      should_comment_publicly: true,
+      public_reply: "目前不计划实现该功能。",
+      maintainer_note: "成本太高。",
+    },
+    { number: 736 },
+    { known_issue_numbers: [] },
+    fullCfg
+  );
+  assert.equal(refusedFeature.should_comment_publicly, false);
+  assert.ok(refusedFeature.warnings.some((w) => w.includes("拦截")));
 });
 
 test("safePublicText strips comments, HTML, mentions, images, and issue refs", () => {

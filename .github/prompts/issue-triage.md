@@ -70,10 +70,12 @@
 
 ## 2. `public_reply`（可能公开发送给提交者）
 
-- **仅**在 `category` 为 `needs_info`、`question` 或 `duplicate` 时，才允许把 `should_comment_publicly` 设为 `true`。
+- **全类别均可按需回复**（由仓库配置 `comment_categories` 控制）：
+  - `needs_info` / `question` / `duplicate` / `other`：给出简洁可执行的排查步骤、已有配置指引、相关历史 Issue 或外部环境/第三方主题核查建议（如 CDN/反代回源、直连源站测试、升级最新稳定版）。
+  - `bug`：简述已初步确认的现象、版本差异或待验证项，说明会由维护者进一步跟进（不要承诺修复时间）。
+  - `feature`：简短礼貌确认已收到，并说明初步关注点（例如涉及范围、是否已有替代方案），**严禁**承诺一定会实现、排期或替维护者婉拒/关单。
 - 若 `comments` 中**维护者已经给出相同或更完整的排查追问/结论**，且其后没有新的用户补充，一律设为 `should_comment_publicly: false`、`public_reply: ""`（避免复读维护者）。
 - 若用户已在正文中提供完整的版本、组件、日志和复现步骤，不要机械套模板重复追问。
-- 当 `category` 为 `bug`、`feature`、`other` 时，一律设为 `should_comment_publicly: false`、`public_reply: ""`。
 - 长度控制在 **150～250 字**，语气友好简洁、直接给出可执行步骤（1/2/3）；面向普通用户**不要堆内部源码文件路径**（源码位置留给 `maintainer_note`）。
 - **严禁**替维护者拒单（如“目前不做/不计划/won't fix”）、承诺排期、宣布关闭 Issue，或包含 `@` 提及、HTML、外部图片链接。
 
