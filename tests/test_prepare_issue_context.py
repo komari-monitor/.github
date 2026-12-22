@@ -159,7 +159,40 @@ class PrepareIssueContextTests(unittest.TestCase):
             self.assertEqual(payload["known_issue_numbers"], [498, 661])
             self.assertEqual(len(payload["recent_issues"]), 1)
             self.assertEqual(len(payload["similar_issues"]), 1)
+            self.assertEqual(payload["comments_total"], 2)
+            self.assertFalse(payload["comments_truncated"])
             self.assertTrue((Path(tmp) / "issue.json").is_file())
+
+    def test_select_comment_window_keeps_head_and_latest(self):
+        comments = [{"id": i, "body": f"c{i}"} for i in range(1, 51)]
+        window, truncated = ctx.select_comment_window(comments, head=5, tail=25)
+        self.assertTrue(truncated)
+        self.assertEqual(len(window), 30)
+        self.assertEqual([c["id"] for c in window[:5]], [1, 2, 3, 4, 5])
+        self.assertEqual([c["id"] for c in window[5:]], list(range(26, 51)))
+
+        short, short_trunc = ctx.select_comment_window(comments[:10], head=5, tail=25)
+        self.assertFalse(short_trunc)
+        self.assertEqual(len(short), 10)
+
+    def test_fetch_issue_comments_window_handles_over_100_comments(self):
+        def fake_get(url, token=None, timeout=20):
+            if "&page=1" in url:
+                return [{"id": i, "body": f"c{i}"} for i in range(1, 101)]
+            if "&page=2" in url:
+                return [{"id": i, "body": f"c{i}"} for i in range(101, 106)]
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with mock.patch.object(ctx, "gh_get_json", side_effect=fake_get):
+            # 105 comments -> page 2 only has 5 (< tail 25), so page 1 supplies the missing tail too.
+            window, total, truncated = ctx.fetch_issue_comments_window(
+                "komari-monitor", "komari", 1, 105, None, head=5, tail=25
+            )
+            self.assertEqual(total, 105)
+            self.assertTrue(truncated)
+            self.assertEqual(len(window), 30)
+            self.assertEqual([c["id"] for c in window[:5]], [1, 2, 3, 4, 5])
+            self.assertEqual([c["id"] for c in window[5:]], list(range(81, 106)))
 
 
 if __name__ == "__main__":

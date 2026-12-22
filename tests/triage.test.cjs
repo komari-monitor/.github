@@ -177,6 +177,56 @@ test("plan skips unchanged cached fingerprints and skip_labels, and honors force
   assert.equal(forced[0].number, 1);
 });
 
+test("plan skips when latest human comment is from a maintainer, unless user replies or forced", async () => {
+  const issue = { number: 10, state: "open", title: "Need logs", body: "Broken", updated_at: "2026-12-22T00:00:00Z", labels: [] };
+  const maintainerComment = {
+    id: 1,
+    user: { login: "Akizon77", type: "User" },
+    author_association: "OWNER",
+    created_at: "2026-12-22T01:00:00Z",
+    body: "请贴一下启动日志",
+  };
+  const patTriageComment = {
+    id: 2,
+    user: { login: "Akizon77", type: "User" },
+    author_association: "OWNER",
+    created_at: "2026-12-22T01:05:00Z",
+    body: markerFor("komari", 10, "0123456789abcdef") + "\nauto triage",
+  };
+  const userFollowUp = {
+    id: 3,
+    user: { login: "reporter", type: "User" },
+    author_association: "NONE",
+    created_at: "2026-12-22T02:00:00Z",
+    body: "日志如下：Error uploading basic info",
+  };
+
+  const makeGithub = (comments) => ({
+    paginate: async (fn, params) => fn(params),
+    rest: {
+      issues: {
+        listForRepo: async () => [issue],
+        listComments: async () => comments,
+        get: async () => ({ data: issue }),
+      },
+    },
+  });
+
+  const cfg = { max_issues_per_run: 5, lookback_hours: 72, skip_if_maintainer_replied: true, repos: [komariCfg] };
+  // Latest non-bot comment is from OWNER (even if followed by a PAT triage comment) -> skip.
+  assert.equal((await plan(makeGithub([maintainerComment, patTriageComment]), "komari-monitor", cfg, { version: 1, entries: {} })).length, 0);
+  // Once the user replies -> re-triage.
+  assert.equal((await plan(makeGithub([maintainerComment, patTriageComment, userFollowUp]), "komari-monitor", cfg, { version: 1, entries: {} })).length, 1);
+  // Forced single-issue run still runs even when maintainer spoke last.
+  assert.equal(
+    (await plan(makeGithub([maintainerComment]), "komari-monitor", cfg, { version: 1, entries: {} }, { repo: "komari", issueNumber: "10", force: true })).length,
+    1
+  );
+  // Disabling the flag lets maintainer comments trigger triage.
+  const cfgNoSkip = { ...cfg, skip_if_maintainer_replied: false };
+  assert.equal((await plan(makeGithub([maintainerComment]), "komari-monitor", cfgNoSkip, { version: 1, entries: {} })).length, 1);
+});
+
 test("publish applies only existing allowlisted labels and upserts bot comment safely", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "triage-test-"));
   const bundleDir = path.join(dir, "triage-komari-735");

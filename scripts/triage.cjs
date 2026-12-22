@@ -20,6 +20,7 @@ const VALID_SEMANTIC_LABELS = new Set([
 const VALID_WORTH_DOING = new Set(["yes", "maybe", "no", "needs_more_info"]);
 const VALID_EFFORT = new Set(["trivial", "small", "medium", "large", "unknown"]);
 const DEFAULT_COMMENT_CATEGORIES = ["needs_info", "question", "duplicate"];
+const MAINTAINER_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 // Hard guardrail: even if prompt injection or model drift produces refusal text,
 // never auto-publish a rejection or issue-closing promise on behalf of maintainers.
@@ -69,6 +70,17 @@ function extractMarkerFingerprint(comments, repo, number) {
     if (!c.body.includes(prefix)) continue;
     const match = pattern.exec(c.body);
     if (match) return match[1];
+  }
+  return null;
+}
+
+function isMaintainerReply(comment) {
+  return MAINTAINER_ASSOCIATIONS.has(comment?.author_association);
+}
+
+function lastHumanComment(comments = []) {
+  for (let i = comments.length - 1; i >= 0; i -= 1) {
+    if (!isBotComment(comments[i])) return comments[i];
   }
   return null;
 }
@@ -373,6 +385,11 @@ async function plan(github, owner, cfg, state, options = {}) {
       const markerFp = extractMarkerFingerprint(comments, entry.name, issue.number);
       const cachedFp = state?.entries?.[stateKey(entry.name, issue.number)]?.fingerprint;
       if (markerFp === fp || cachedFp === fp) return false;
+      const skipMaintainer = cfg.skip_if_maintainer_replied !== false && entry.skip_if_maintainer_replied !== false;
+      if (skipMaintainer) {
+        const lastHuman = lastHumanComment(comments);
+        if (lastHuman && isMaintainerReply(lastHuman)) return false;
+      }
     }
     targets.push({
       repo: entry.name,
@@ -561,7 +578,9 @@ module.exports = {
   extractMarkerFingerprint,
   hasRefusalLanguage,
   isBotComment,
+  isMaintainerReply,
   isSafeRelativePath,
+  lastHumanComment,
   loadState,
   mapLabels,
   markerFor,

@@ -169,6 +169,69 @@ def extract_keywords(title: str, max_terms: int = 4) -> list[str]:
     return terms
 
 
+def select_comment_window(
+    comments: list[dict],
+    head: int = 5,
+    tail: int = 25,
+) -> tuple[list[dict], bool]:
+    """Keep the opening context and the newest replies for long threads."""
+    limit = head + tail
+    if len(comments) <= limit:
+        return comments, False
+    head_slice = comments[:head]
+    tail_slice = comments[-tail:] if tail > 0 else []
+    seen_ids: set = set()
+    merged: list[dict] = []
+    for item in [*head_slice, *tail_slice]:
+        cid = item.get("id")
+        if cid is not None and cid in seen_ids:
+            continue
+        if cid is not None:
+            seen_ids.add(cid)
+        merged.append(item)
+    return merged, True
+
+
+def fetch_issue_comments_window(
+    owner: str,
+    repo_name: str,
+    issue_number: int,
+    total_count: int,
+    token: str | None,
+    head: int = 5,
+    tail: int = 25,
+) -> tuple[list[dict], int, bool]:
+    base_url = f"https://api.github.com/repos/{owner}/{repo_name}/issues/{issue_number}/comments"
+    if total_count <= 100:
+        raw = gh_get_json(f"{base_url}?per_page=100&page=1", token=token)
+        items = [c for c in raw if isinstance(c, dict)]
+        window, truncated = select_comment_window(items, head=head, tail=tail)
+        return window, max(total_count, len(items)), truncated
+
+    first_page = [c for c in gh_get_json(f"{base_url}?per_page=100&page=1", token=token) if isinstance(c, dict)]
+    last_page_num = max(2, (total_count + 99) // 100)
+    last_page = [
+        c for c in gh_get_json(f"{base_url}?per_page=100&page={last_page_num}", token=token) if isinstance(c, dict)
+    ]
+    # If the final page is sparse (e.g. 105 total comments), pull the previous page too.
+    if len(last_page) < tail:
+        if last_page_num == 2:
+            prev_page = first_page
+        else:
+            prev_page = [
+                c
+                for c in gh_get_json(f"{base_url}?per_page=100&page={last_page_num - 1}", token=token)
+                if isinstance(c, dict)
+            ]
+        tail_source = [*prev_page, *last_page]
+    else:
+        tail_source = last_page
+
+    combined = [*first_page[:head], *tail_source[-tail:]]
+    window, _ = select_comment_window(combined, head=head, tail=tail)
+    return window, total_count, True
+
+
 def compact_issue(item: dict) -> dict:
     labels = [
         lbl["name"] if isinstance(lbl, dict) else str(lbl)
@@ -381,9 +444,9 @@ def build_context(
         f"https://api.github.com/repos/{owner}/{repo}/issues/{issue_number}",
         token=token,
     )
-    comments = gh_get_json(
-        f"https://api.github.com/repos/{owner}/{repo}/issues/{issue_number}/comments?per_page=50",
-        token=token,
+    comments_total = int(issue.get("comments") or 0)
+    comments, comments_total, comments_truncated = fetch_issue_comments_window(
+        owner, repo, issue_number, comments_total, token, head=5, tail=25
     )
 
     body = issue.get("body") or ""
@@ -423,15 +486,18 @@ def build_context(
         "created_at": issue.get("created_at"),
         "updated_at": issue.get("updated_at"),
         "body": body[:16000],
+        "comments_total": comments_total,
+        "comments_truncated": comments_truncated,
         "comments": [
             {
                 "id": c.get("id"),
                 "author": (c.get("user") or {}).get("login", ""),
+                "author_association": c.get("author_association", ""),
                 "type": (c.get("user") or {}).get("type", ""),
                 "created_at": c.get("created_at"),
                 "body": (c.get("body") or "")[:3500],
             }
-            for c in comments[:30]
+            for c in comments
             if isinstance(c, dict)
         ],
         "local_images": local_images,

@@ -1,6 +1,7 @@
 {
   "max_issues_per_run": 5,
   "lookback_hours": 72,
+  "skip_if_maintainer_replied": true,
   "max_images_per_issue": 4,
   "max_image_bytes": 5242880,
   "comment_categories": ["needs_info", "question", "duplicate"],
